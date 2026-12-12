@@ -2442,6 +2442,57 @@ function sqlLiterals(sql) {
 }
 const freePort = () => new Promise(r => { const t = net.createServer(); t.listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => r(p)); }); });
 
+describe('สูตร (BOM): ต้นทุน/กำไรต่อจาน และตัดสต็อกวัตถุดิบอัตโนมัติ', () => {
+  const on = (s, modes) => s.call('POST', '/api/settings', { modes: Object.assign({ counter: true, stock: true, table: true, kitchen: true }, modes || {}) });
+  const item = async (s, id) => (await s.call('GET', '/api/state')).json.menu.items.find(i => i.id === id);
+
+  test('บันทึกเมนูพร้อมสูตร: คำนวณต้นทุนจากวัตถุดิบ ปฏิเสธสูตรที่อ้างตัวเอง/ไม่มีอยู่/ไม่ได้นับสต็อก/ซ้ำ ไม่ส่งมา = คงค่าเดิม', async () => {
+    const s = start(makeApp()); await s.ready; await s.login(); await on(s);
+    const ing = await s.call('POST', '/api/menu/item', { name: 'เมล็ดกาแฟ', price: 0, cat: 3, station: 'bar', track: true, cost: 0.5, unit: 'กรัม' });
+    assert.equal(ing.status, 200, JSON.stringify(ing.json));
+    const ingId = ing.json.item.id;
+    assert.equal((await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: 16, qty: 1 }] })).status, 400, 'อ้างถึงเมนูตัวเอง');
+    assert.equal((await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: 99999, qty: 1 }] })).status, 400, 'อ้างสินค้าที่ไม่มีอยู่');
+    assert.equal((await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: 15, qty: 1 }] })).status, 400, 'สินค้านั้นยังไม่ได้เปิดนับสต็อก');
+    assert.equal((await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: ingId, qty: 18 }, { id: ingId, qty: 5 }] })).status, 400, 'วัตถุดิบซ้ำในสูตร');
+    const ok = await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: ingId, qty: 18 }] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    assert.deepEqual(ok.json.item.recipe, [{ id: ingId, qty: 18 }]);
+    // หน้าจอรุ่นเก่าที่ไม่ส่งช่องสูตรมา = คงค่าเดิม (กฎข้อ 64)
+    const keep = await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 55, cat: 3, station: 'bar' });
+    assert.equal(keep.status, 200);
+    assert.deepEqual(keep.json.item.recipe, [{ id: ingId, qty: 18 }]);
+    // ส่งสูตรว่างมา = ล้างสูตร กลับไปใช้ช่องต้นทุนที่กรอกเอง
+    const clear = await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 55, cat: 3, station: 'bar', recipe: [] });
+    assert.equal(clear.status, 200);
+    assert.deepEqual(clear.json.item.recipe, []);
+    await s.stop();
+  });
+
+  test('ขาย: ตัดสต็อกวัตถุดิบตามสูตร (ไม่ใช่ตัวจาน) บันทึกต้นทุน/กำไรของบิล เข้าสรุปยอด รับซื้อไม่มีต้นทุน/กำไร', async () => {
+    const s = start(makeApp()); await s.ready; await s.login(); await on(s, { buy: true });
+    const keys = (await s.call('GET', '/api/state')).json.keys;
+    const ing = (await s.call('POST', '/api/menu/item', { name: 'เมล็ดกาแฟ', price: 0, cat: 3, station: 'bar', track: true, cost: 0.5, unit: 'กรัม' })).json.item;
+    await s.call('POST', '/api/stock/adjust', { mode: 'in', reason: 'รับเข้า', lines: [{ id: ing.id, qty: 1000, price: 0.5 }] });
+    await s.call('POST', '/api/menu/item', { id: 16, name: 'กาแฟเย็น', price: 50, cat: 3, station: 'bar', recipe: [{ id: ing.id, qty: 18 }] });
+    const sale = await s.call('POST', '/api/sale', { items: [{ id: 16, qty: 2 }], expectedSub: 100, method: 'cash' });
+    assert.equal(sale.status, 200, JSON.stringify(sale.json));
+    assert.equal(sale.json.sale.cost, 18, 'ต้นทุน = 2 แก้ว x 18 กรัม x 0.5 บาท');
+    assert.equal((await item(s, ing.id)).stock, 1000 - 36, 'ตัดสต็อกเมล็ดกาแฟตามสูตร');
+    assert.equal((await item(s, 16)).stock, 0, 'ตัวจานเองไม่ได้นับสต็อก ไม่มีสต็อกให้ตัด');
+    await s.guest('POST', '/api/order', { table: 1, key: keys[1], items: [{ id: 16, qty: 1 }] });
+    assert.equal((await payTable(s, 1)).status, 200);
+    assert.equal((await item(s, ing.id)).stock, 1000 - 36 - 18, 'ปิดบิลโต๊ะก็ตัดสต็อกตามสูตรเหมือนกัน');
+    const buy = await s.call('POST', '/api/sale', { kind: 'buy', items: [{ id: 16, qty: 1 }], expectedSub: 50, method: 'cash' });
+    assert.equal(buy.status, 200, JSON.stringify(buy.json));
+    assert.equal(buy.json.sale.cost, undefined, 'รับซื้อไม่มีต้นทุน/กำไร');
+    const rep = await s.call('GET', '/api/report');
+    assert.equal(rep.json.cost, 27, 'รวมต้นทุนเฉพาะบิลขาย 18 (หน้าร้าน) + 9 (โต๊ะ)');
+    assert.equal(rep.json.profit, Math.round((rep.json.total - 27) * 100) / 100);
+    await s.stop();
+  });
+});
+
 describe('สำเนาข้อมูลไป MySQL', () => {
   const NASTY = ["it's", "\\'; DROP TABLE ov_sales; --", 'a\\', "x'); DELETE FROM ov_sales; /*", '😀 ไทย ' + "'".repeat(5), 'tab\tnl\nnul\0end', '\\\\\'\''];
 

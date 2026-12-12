@@ -1339,6 +1339,7 @@ function renderReport(){
   var d=new Date(now()),month=d.getFullYear()+'-'+pad(d.getMonth()+1,2);
   var md=modes(),bu=r.buy||{count:0,total:0,cash:0,transfer:0};
   var h='<div class="kpis"><div class="kpi"><div class="l">ยอดขายวันนี้</div><div class="v">'+baht(r.total)+'</div><div class="x">'+r.count+' บิล · เฉลี่ย '+baht(r.avg)+'</div></div>'+
+    ((md.stock||md.docs)&&r.count?'<div class="kpi"><div class="l">กำไรวันนี้ (ประมาณ)</div><div class="v">'+baht(r.profit)+'</div><div class="x">ต้นทุน '+baht(r.cost)+(r.total>0?' · '+Math.round(r.profit/r.total*100)+'%':'')+' · บิลเก่าก่อนมีฟีเจอร์นี้นับต้นทุนเป็น 0</div></div>':'')+
     '<div class="kpi"><div class="l">เงินสด</div><div class="v">'+baht(r.cash)+'</div><div class="x">'+(bu.cash?'จ่ายเงินสดรับซื้อ '+baht(bu.cash)+' · ลิ้นชักควรเปลี่ยน '+(r.cash-bu.cash<0?'−'+baht(round2(bu.cash-r.cash)):'+'+baht(round2(r.cash-bu.cash))):'ใช้นับเงินในลิ้นชักตอนปิดร้าน')+'</div></div>'+
     '<div class="kpi"><div class="l">โอน / QR</div><div class="v">'+baht(r.transfer)+'</div><div class="x">ตรวจกับยอดเข้าบัญชี</div></div>'+
     (md.table||r.openTables?'<div class="kpi"><div class="l">รอชำระ ('+r.openTables+' โต๊ะ)</div><div class="v">'+baht(r.pending)+'</div><div class="x">ยังไม่รวมค่าบริการ/VAT</div></div>':'')+
@@ -2347,8 +2348,41 @@ function syncEditor(){
   if($('#e-cost'))e.cost=$('#e-cost').value;
   if($('#e-min'))e.min=$('#e-min').value;
   if($('#e-stock0'))e.stock0=$('#e-stock0').value;
+  if(e.recipe)e.recipe.forEach(function(rl,i){
+    var idEl=$('#er-id-'+i),qEl=$('#er-qty-'+i);
+    if(idEl)rl.id=+idEl.value;
+    if(qEl)rl.qty=qEl.value;
+  });
+}
+// ต้นทุนจากสูตร (BOM): ผลรวมต้นทุนต่อหน่วยของวัตถุดิบ × จำนวนที่ใช้ต่อจาน (วัตถุดิบที่ถูกลบไปแล้วนับเป็น 0)
+function recipeCostOf(recipe){
+  return Math.round((recipe||[]).reduce(function(s,r){
+    var ing=S.d.menu.items.filter(function(x){return x.id===+r.id;})[0],q=+r.qty;
+    return s+(ing&&isFinite(q)?(ing.cost||0)*q:0);
+  },0)*100)/100;
+}
+function recipeSumInner(e){
+  var cost=recipeCostOf(e.recipe),price=+e.price||0,profit=Math.round((price-cost)*100)/100;
+  return 'ต้นทุนจากสูตร <b>'+baht(cost)+'</b> ต่อจาน · กำไรโดยประมาณ <b>'+baht(profit)+'</b>'+(price>0?' ('+Math.round(profit/price*100)+'%)':'');
 }
 var UNITS=['ชิ้น','อัน','แก้ว','จาน','ถ้วย','ขวด','กระป๋อง','ห่อ','ถุง','ซอง','กล่อง','แพ็ค','ลัง','แผง','ตัว','คู่','เล่ม','ด้าม','ม้วน','กก.','กรัม','ลิตร','เมตร','ครั้ง','ชั่วโมง'];
+// สูตร (BOM): รายชื่อวัตถุดิบที่เลือกได้ = สินค้าที่เปิด "นับสต็อก" ไว้แล้ว ไม่รวมตัวเอง (กันสูตรอ้างถึงตัวเอง)
+function recipeIngredients(e){return S.d.menu.items.filter(function(x){return x.track&&x.id!==e.id;});}
+function recipeHtml(e){
+  var ings=recipeIngredients(e),recipe=e.recipe||[];
+  var h='<div class="panel" style="margin:4px 0 12px;padding:12px"><div class="sec-title"><h3 style="font-size:15px">สูตร (วัตถุดิบต่อจาน)</h3></div>'+
+    '<p class="muted small" style="margin:0 0 8px">มีสูตร = ตัดสต็อกวัตถุดิบอัตโนมัติเมื่อขาย และคำนวณต้นทุน/กำไรจากสูตรแทนช่อง "ต้นทุนต่อหน่วย" ด้านบน ไม่ต้องมีก็ได้ถ้าต้องการกรอกต้นทุนเอง</p>';
+  if(!ings.length){h+='<p class="muted small">ยังไม่มีสินค้าที่เปิด "นับสต็อก" ไว้ เปิดนับสต็อกที่สินค้าที่จะใช้เป็นวัตถุดิบก่อน (เช่น เมล็ดกาแฟ นม) แล้วกลับมาเพิ่มสูตรที่นี่</p>'+'</div>';return h;}
+  h+=recipe.map(function(rl,i){
+    return '<div class="row" style="gap:6px;align-items:center;margin-bottom:6px">'+
+      '<select class="in" id="er-id-'+i+'" data-i="'+i+'" aria-label="วัตถุดิบ">'+ings.map(function(ing){return '<option value="'+ing.id+'"'+(ing.id===+rl.id?' selected':'')+'>'+esc(ing.name)+(ing.unit?' ('+esc(ing.unit)+')':'')+'</option>';}).join('')+'</select>'+
+      '<input class="in" id="er-qty-'+i+'" data-i="'+i+'" type="number" min="0" step="any" inputmode="decimal" style="width:90px" value="'+esc(rl.qty)+'" aria-label="จำนวนต่อจาน">'+
+      '<button class="ibtn" data-a="erdel" data-i="'+i+'" aria-label="ลบวัตถุดิบนี้ออกจากสูตร">✕</button></div>';
+  }).join('');
+  h+='<button class="btn sm" data-a="eradd">+ เพิ่มวัตถุดิบ</button>';
+  h+='<p class="muted small" id="er-sum" style="margin:6px 0 0">'+recipeSumInner(e)+'</p></div>';
+  return h;
+}
 function editorHtml(){
   var e=S.edit,mm=S.d.menu,del='delitem:'+e.id,t=words(),md=modes();
   var img=e.preview||(e.image&&!e.removeImage?'/img/'+e.image:'');
@@ -2374,6 +2408,7 @@ function editorHtml(){
     (md.table?'<span class="row" style="gap:10px">เมนูแนะนำ (ขึ้นแถวบนสุดของหน้าลูกค้า) <button class="sw" id="e-rec" data-a="erec" aria-pressed="'+!!e.rec+'">'+(e.rec?'เปิด':'ปิด')+'</button></span>':'')+
     (md.stock?'<span class="row" style="gap:10px">นับสต็อก ('+(md.table?'ขายแล้วตัดสต็อก หมดแล้วลูกค้าสั่งผ่าน QR ไม่ได้':'ขายแล้วตัดสต็อก เตือนเมื่อใกล้หมด')+') <button class="sw" id="e-track" data-a="etrack" aria-pressed="'+!!e.track+'">'+(e.track?'นับ':'ไม่นับ')+'</button></span>':'')+
     (md.counter?'<span class="row" style="gap:10px">ขายเป็นทศนิยม (น้ำหนัก ความยาว เช่น 0.35 กก.) <button class="sw" id="e-dec" data-a="edec" aria-pressed="'+!!e.dec+'">'+(e.dec?'เปิด':'ปิด')+'</button></span>':'')+'</div>'+
+    (md.stock?recipeHtml(e):'')+
     (e.id?'<p class="muted small" style="margin:-6px 0 12px">แก้ราคาแล้วมีผลกับออเดอร์ใหม่เท่านั้น ออเดอร์ที่สั่งไปแล้วยังคิดราคาเดิม'+(md.stock&&e.track&&e.was&&e.was.track?' · คงเหลือ '+fmtQty(e.stock)+' (ปรับยอดที่แท็บสต็อก: รับเข้า เบิกออก ตรวจนับ)':'')+'</p>':'')+
     '<div class="err" id="e-err">'+esc(e.err||'')+'</div>'+
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-a="esave"'+(S.saving?' disabled':'')+'>'+(S.saving?'กำลังบันทึก…':'บันทึก')+'</button><button class="btn" data-a="ecancel">ยกเลิก</button>'+
@@ -2431,9 +2466,10 @@ function openEditor(m){
   closeEditor();
   S.edit=m?{id:m.id,name:m.name,price:String(m.price),cat:m.cat,station:m.station,desc:m.desc||'',hidden:!!m.hidden,rec:!!m.rec,image:m.image||'',
            sku:m.sku||'',unit:m.unit||'',dec:!!m.dec,price2:m.price2>0?String(m.price2):'',track:!!m.track,cost:m.cost>0?String(m.cost):'',min:m.min>0?String(m.min):'',stock:m.stock||0,stock0:'',
+           recipe:(m.recipe||[]).map(function(r){return {id:r.id,qty:String(r.qty)};}),
            was:{name:m.name,price:m.price,cat:m.cat,station:m.station,desc:m.desc||'',hidden:!!m.hidden,rec:!!m.rec,sku:m.sku||'',unit:m.unit||'',dec:!!m.dec,price2:m.price2||0,track:!!m.track,cost:m.cost||0,min:m.min||0}}
           :{id:0,name:'',price:'',cat:S.mCat||(mm.categories[0]&&mm.categories[0].id),station:Object.keys(mm.stations)[0],desc:'',hidden:false,rec:false,image:'',sku:'',unit:'',dec:false,price2:'',
-            track:!!modes().stock,cost:'',min:'',stock:0,stock0:''};
+            track:!!modes().stock,cost:'',min:'',stock:0,stock0:'',recipe:[]};
   renderMenu();
   window.scrollTo({top:0,behavior:'smooth'});
   setTimeout(function(){var n=$('#e-name');if(n)n.focus();},50);
@@ -2467,10 +2503,12 @@ function saveItem(){
   var bad=function(v){return v!==undefined&&v!==''&&(isNaN(+v)||+v<0);};
   if(bad(e.cost)||bad(e.min)||bad(e.stock0)){e.err='ต้นทุน จุดสั่งซื้อ และยอดตั้งต้นต้องเป็นตัวเลข 0 ขึ้นไป (เว้นว่างได้)';renderMenu();return;}
   var md=modes(),st0=md.stock&&e.track&&e.stock0!==undefined&&e.stock0!==''?+e.stock0:null;
+  if(md.stock&&(e.recipe||[]).some(function(rl){return rl.qty===''||isNaN(+rl.qty)||+rl.qty<=0;})){e.err='จำนวนวัตถุดิบในสูตรต้องเป็นตัวเลขมากกว่า 0';renderMenu();return;}
   e.err='';S.saving=true;renderMenu();
   api('/api/menu/item',{id:e.id||undefined,name:e.name,price:+e.price,cat:e.cat,station:e.station,desc:e.desc,hidden:e.hidden,rec:e.rec,
     sku:e.sku.trim(),unit:e.unit,dec:!!e.dec,price2:e.price2===''?'':+e.price2,
-    track:md.stock?!!e.track:undefined,cost:md.stock||md.docs?(e.cost===''?'':+e.cost):undefined,min:md.stock&&e.track?(e.min===''?'':+e.min):undefined,was:e.was}).then(function(r){
+    track:md.stock?!!e.track:undefined,cost:md.stock||md.docs?(e.cost===''?'':+e.cost):undefined,min:md.stock&&e.track?(e.min===''?'':+e.min):undefined,
+    recipe:md.stock?(e.recipe||[]).map(function(rl){return {id:+rl.id,qty:+rl.qty};}):undefined,was:e.was}).then(function(r){
     if(!r.ok){S.saving=false;e.err=r.j.error||'บันทึกไม่สำเร็จ';renderMenu();if(r.status===401)showLogin();return;}
     var id=r.j.item.id,p=Promise.resolve(null);
     if(e.blob)p=uploadImage(id,e.blob);
@@ -2726,6 +2764,11 @@ document.addEventListener('input',function(e){
     return;
   }
   if(e.target.id==='cash-in'){S.cash=e.target.value.replace(/[^\d.]/g,'');if(e.target.value!==S.cash)e.target.value=S.cash;var pb=document.querySelector('[data-a="pay"][data-m="cash"]');if(pb)updateCash(+pb.dataset.due);}
+  if(e.target.id==='e-price'){var ps=$('#er-sum');if(ps&&S.edit)ps.innerHTML=recipeSumInner(S.edit);}
+  if(e.target.id&&e.target.id.indexOf('er-qty-')===0&&S.edit&&S.edit.recipe){
+    var rqi=+e.target.dataset.i;if(S.edit.recipe[rqi])S.edit.recipe[rqi].qty=e.target.value;
+    var rqs=$('#er-sum');if(rqs)rqs.innerHTML=recipeSumInner(S.edit);
+  }
 });
 document.addEventListener('change',function(e){
   var f=e.target.files&&e.target.files[0];
@@ -2743,6 +2786,10 @@ document.addEventListener('change',function(e){
   if(e.target.id==='logo-file'&&f)uploadLogo(f);
   if(e.target.id==='cover-file'&&f)uploadCover(f);
   if(e.target.id==='payqr-file'&&f)uploadPayQr(f);
+  if(e.target.id&&e.target.id.indexOf('er-id-')===0&&S.edit&&S.edit.recipe){
+    var rii=+e.target.dataset.i;if(S.edit.recipe[rii])S.edit.recipe[rii].id=+e.target.value;
+    var ris=$('#er-sum');if(ris)ris.innerHTML=recipeSumInner(S.edit);
+  }
 });
 /* หน้าขายหน้าร้าน: เครื่องสแกนบาร์โค้ดพิมพ์เหมือนคีย์บอร์ด ถ้าโฟกัสไม่ได้อยู่ในช่องกรอก (เช่น เพิ่งแตะสินค้า) ย้ายไปช่องค้นหาก่อนตัวอักษรแรกเข้า */
 document.addEventListener('keydown',function(e){
@@ -2963,6 +3010,15 @@ document.addEventListener('click',function(e){
   else if(a==='etog'){var h2=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',h2);b.textContent=h2?'ซ่อนอยู่':'แสดง';}
   else if(a==='etrack'){var tk=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',tk);renderMenu();}
   else if(a==='edec'){var d2=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',d2);b.textContent=d2?'เปิด':'ปิด';}
+  else if(a==='eradd'){
+    syncEditor();
+    var cands=recipeIngredients(S.edit);if(!cands.length)return;
+    S.edit.recipe=S.edit.recipe||[];
+    S.edit.recipe.push({id:cands[0].id,qty:'1'});
+    renderMenu();
+    setTimeout(function(){var q=$('#er-qty-'+(S.edit.recipe.length-1));if(q){q.focus();q.select();}},0);
+  }
+  else if(a==='erdel'){syncEditor();S.edit.recipe.splice(+b.dataset.i,1);renderMenu();}
   else if(a==='eimgdel'){syncEditor();if(S.edit.preview)URL.revokeObjectURL(S.edit.preview);S.edit.preview='';S.edit.blob=null;S.edit.removeImage=true;renderMenu();}
   else if(a==='edel'){
     syncEditor();
